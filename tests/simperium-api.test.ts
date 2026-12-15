@@ -1959,6 +1959,105 @@ describe('write rate cap', () => {
 
 // ---------- provider.loadStore caching ----------
 
+describe('loadStore invalidation during an in-flight read', () => {
+	const mutations = [
+		{
+			name: 'createNote',
+			run: (provider: ReturnType<typeof createApiProvider>) =>
+				provider.createNote!({ content: 'Created note' }),
+		},
+		{
+			name: 'updateNote',
+			run: (provider: ReturnType<typeof createApiProvider>) =>
+				provider.updateNote!({ id: 'note-1', content: 'Updated note' }),
+		},
+		{
+			name: 'trashNote',
+			run: (provider: ReturnType<typeof createApiProvider>) => provider.trashNote!('note-1'),
+		},
+		{
+			name: 'restoreNote',
+			run: (provider: ReturnType<typeof createApiProvider>) => provider.restoreNote!('note-1'),
+		},
+		{
+			name: 'revertNote',
+			run: (provider: ReturnType<typeof createApiProvider>) =>
+				provider.revertNote!({ id: 'note-1', version: 1 }),
+		},
+	];
+
+	for (const mutation of mutations) {
+		for (const refreshFirst of [false, true]) {
+			it(`${mutation.name}: an older read cannot ${refreshFirst ? 'replace a fresh cache' : 'refill the invalidated cache'}`, async () => {
+				const provider = createApiProvider();
+				const notes = new Map<string, Record<string, unknown>>([
+					['note-1', {
+						content: 'Original note', tags: [], systemTags: [],
+						deleted: mutation.name === 'restoreNote',
+						creationDate: 1700000000, modificationDate: 1700000100,
+					}],
+				]);
+				const indexResponse = () => Response.json({
+					index: [...notes].map(([id, d]) => ({ id, d })),
+				});
+				const oldResponse = indexResponse();
+				let markStarted!: () => void;
+				const started = new Promise<void>((resolve) => {
+					markStarted = resolve;
+				});
+				let releaseRead!: (response: Response) => void;
+				const pending = new Promise<Response>((resolve) => {
+					releaseRead = resolve;
+				});
+				let indexCalls = 0;
+				captureFetch((url, init) => {
+					if (url.includes('/note/index')) {
+						if (++indexCalls === 1) {
+							markStarted();
+							return pending;
+						}
+						return indexResponse();
+					}
+					if (url.includes('/tag/index')) return emptyIndexResponse();
+					if (isNotePost(init?.method)) {
+						const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
+						notes.set(id, JSON.parse(String(init?.body)));
+						return notePostResponse(3);
+					}
+					if (/\/note\/i\/note-1\/v\/1$/.test(url)) {
+						return rawNoteResponse({ content: 'Earlier version' });
+					}
+					if (isRawNoteGet(url, init?.method)) {
+						return rawNoteResponse(notes.get('note-1'), { version: 2 });
+					}
+					throw new Error('Unexpected test request');
+				});
+
+				const oldRead = provider.loadStore();
+				await started;
+				await mutation.run(provider);
+				const expected = [...notes].map(([id, data]) => ({
+					id, content: data.content, deleted: data.deleted,
+				}));
+				let fresh;
+				try {
+					if (refreshFirst) fresh = await provider.loadStore();
+				} finally {
+					releaseRead(oldResponse);
+					await oldRead;
+				}
+				const result = await provider.loadStore();
+				assert.deepEqual(
+					result.notes.map(({ id, content, deleted }) => ({ id, content, deleted })),
+					expected,
+				);
+				assert.equal(indexCalls, 2);
+				if (fresh) assert.equal(result, fresh);
+			});
+		}
+	}
+});
+
 describe('loadStore stale-cache fallback', () => {
 	// Timers are enabled per-test; reset so one test's fake Date doesn't leak into another.
 	afterEach(() => mock.timers.reset());
