@@ -409,6 +409,8 @@ Once configured, you can ask your AI client things like:
 
 Write tools (create, update, trash, restore, revert) are off by default and only available with the Simperium API provider. Run `simplenote-mcp setup` and opt in to enable them. Native macOS data is cached in memory and refreshed when the store file changes; Simperium API responses are cached for 60 seconds, with stale-cache fallback if the API is briefly unreachable.
 
+Successful API writes invalidate the read cache, so the next read fetches updated data. Reads already in progress may return their earlier snapshot to their original caller, but cannot repopulate the cache after that invalidation.
+
 ## Windows notes
 
 A few Windows-specific quirks worth knowing:

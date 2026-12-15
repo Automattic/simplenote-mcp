@@ -71,6 +71,7 @@ class SimperiumApiProvider implements Provider {
 	readonly name = 'simperium-api' as const;
 	readonly description = `Simperium API (app_id=${APP_ID})`;
 	private cache: { fetchedAt: number; data: NormalizedStore } | null = null;
+	private cacheGeneration = 0;
 	private writeTimestamps: number[] = [];
 
 	// Refuse the call if the rolling window has already seen WRITE_RATE_MAX
@@ -99,6 +100,7 @@ class SimperiumApiProvider implements Provider {
 			return this.cache.data;
 		}
 
+		const generation = this.cacheGeneration;
 		const auth = await loadToken();
 		if (!auth) {
 			throw new ApiError(
@@ -161,11 +163,15 @@ class SimperiumApiProvider implements Provider {
 				.filter((t): t is NormalizedTag => t !== null),
 		};
 
-		this.cache = { fetchedAt: Date.now(), data };
+		// A write can invalidate this read while its index requests are pending.
+		if (generation === this.cacheGeneration) {
+			this.cache = { fetchedAt: Date.now(), data };
+		}
 		return data;
 	}
 
 	clearCache(): void {
+		this.cacheGeneration++;
 		this.cache = null;
 	}
 
